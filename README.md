@@ -6,22 +6,24 @@ An iPhone does not mount as a drive letter. Shoebox uses WPD, stages each file u
 
 ## Download / run
 
-Build a self-contained Windows x64 executable (no separate .NET install required on the target machine):
+Grab the latest release asset from [Releases](https://github.com/mike503/shoebox/releases) — named `shoebox-<version>-win-x64.exe` (self-contained; no separate .NET install).
+
+Or build locally:
 
 ```bat
 dotnet publish -c Release -o publish
 ```
 
-Then run:
+Then run the release binary (or `publish\shoebox.exe` after a local build):
 
 ```bat
-publish\shoebox.exe --list-devices
-publish\shoebox.exe --dest "C:\Users\Default User\Pictures\Shoebox"
-publish\shoebox.exe --dest "C:\Users\Default User\Pictures\Shoebox" --dry-run -v
-publish\shoebox.exe --dest "C:\Users\Default User\Pictures\Shoebox" --no-delete
+shoebox-<version>-win-x64.exe --list-devices
+shoebox-<version>-win-x64.exe --dest "C:\Users\Default User\Pictures\Shoebox"
+shoebox-<version>-win-x64.exe --dest "C:\Users\Default User\Pictures\Shoebox" --dry-run -v
+shoebox-<version>-win-x64.exe --dest "C:\Users\Default User\Pictures\Shoebox" --no-delete
 ```
 
-GitHub Actions (`.github/workflows/build.yml`) produces the same artifact on every push.
+Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitHub Release with that asset. Every push also uploads the same file as a workflow artifact.
 
 ### Prerequisites
 
