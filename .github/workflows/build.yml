@@ -71,7 +71,15 @@ jobs:
           if ($tag -ne "v$version") {
             throw "Tag '$tag' does not match project Version '$version' (expected v$version)."
           }
-          gh release create $tag "publish\$asset" `
-            --title "shoebox $version" `
-            --notes "Self-contained Windows x64 build.`n`nAsset: ``$asset``" `
-            --latest
+          $path = "publish\$asset"
+          $notes = "Self-contained Windows x64 build.`n`nAsset: ``$asset``"
+          # Upsert: tag re-pushes should replace the asset, not fail.
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag $path --clobber
+            gh release edit $tag --title "shoebox $version" --notes $notes --latest
+          } else {
+            gh release create $tag $path `
+              --title "shoebox $version" `
+              --notes $notes `
+              --latest
+          }
