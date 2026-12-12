@@ -48,7 +48,7 @@ static class Program
 
             var command = args[0];
             if (command.StartsWith('-'))
-                return Fail("Missing command. Use: shoebox transfer … or shoebox devices");
+                return Fail("Missing command. Use: shoebox transfer ... or shoebox devices");
 
             var rest = args.AsSpan(1).ToArray();
             switch (command.ToLowerInvariant())
@@ -152,7 +152,7 @@ static class Program
         Console.WriteLine($"Delete after verified copy: {(options.DeleteFromDevice ? "yes" : "no")}");
         Console.WriteLine($"Rotate JPEG on import: {(options.NoRotate ? "no" : "yes (lossless)")}");
         if (options.DryRun)
-            Console.WriteLine("Dry run — nothing will be written or deleted.");
+            Console.WriteLine("Dry run - nothing will be written or deleted.");
 
         device.Connect(
             MediaDeviceAccess.GenericRead | MediaDeviceAccess.GenericWrite,
@@ -253,7 +253,7 @@ static class Program
                 {
                     Progress.ClearLine();
                     failed++;
-                    var line = $"FAIL  {file.Name}: {ex.Message} — left on phone";
+                    var line = $"FAIL  {file.Name}: {ex.Message} - left on phone";
                     failures.Add(line);
                     Console.Error.WriteLine($"[{index}/{total}] {line}");
                 }
@@ -295,7 +295,7 @@ static class Program
             var approxTaken = AsDate(file.DateAuthored) ?? AsDate(file.LastWriteTime) ?? DateTime.Now;
             var previewExt = IsWebp(ext) ? ".jpg" : ext;
             var preview = names.PreviewPattern(approxTaken, previewExt);
-            var convertNote = IsWebp(ext) ? " (webp→jpg)" : "";
+            var convertNote = IsWebp(ext) ? " (webp->jpg)" : "";
             var aae = deleteAaeSidecar && aaeByStem.ContainsKey(StemKey(file.FullName))
                 ? " and matching .AAE"
                 : "";
@@ -310,7 +310,7 @@ static class Program
         {
             return new ItemOutcome(
                 ItemKind.Failed,
-                $"FAIL  {sourceName}: device did not report a size — not copied, not deleted",
+                $"FAIL  {sourceName}: device did not report a size - not copied, not deleted",
                 false);
         }
 
@@ -350,20 +350,20 @@ static class Program
                 if (!TryConvertWebpToJpeg(partial, converted, out var convertError))
                 {
                     try { File.Delete(converted); } catch { /* ignore */ }
-                    return FailItem(sourceName, "webp→jpeg: " + convertError);
+                    return FailItem(sourceName, "webp->jpeg: " + convertError);
                 }
 
                 TryFlushToDisk(converted);
                 if (!TryVerifyLocalBytes(converted, ".jpg", expectedLength: null, out var afterConvertWhy))
                 {
                     try { File.Delete(converted); } catch { /* ignore */ }
-                    return FailItem(sourceName, "after webp→jpeg: " + afterConvertWhy);
+                    return FailItem(sourceName, "after webp->jpeg: " + afterConvertWhy);
                 }
 
                 File.Delete(partial);
                 working = converted;
                 outExt = ".jpg";
-                convertNote = " (webp→jpg)";
+                convertNote = " (webp->jpg)";
             }
 
             if (IsJpeg(outExt) && !options.NoRotate)
@@ -655,7 +655,7 @@ static class Program
     }
 
     static ItemOutcome FailItem(string sourceName, string reason) =>
-        new(ItemKind.Failed, $"FAIL  {sourceName}: {reason} — left on phone", false);
+        new(ItemKind.Failed, $"FAIL  {sourceName}: {reason} - left on phone", false);
 
     static List<MediaDevice> GetDevices()
     {
@@ -1497,7 +1497,7 @@ static class Program
     static void PrintHelp()
     {
         Console.WriteLine("""
-            shoebox — copy photos and videos from a connected iPhone
+            shoebox - copy photos and videos from a connected iPhone
 
             Usage:
               shoebox transfer [options]
@@ -1613,7 +1613,7 @@ static class Program
                 var webpHead = File.ReadAllBytes(webpPath);
                 Check(DetectFamily(webpHead) == "webp", "sample webp should detect as webp");
                 Check(TryVerifyLocalBytes(webpPath, ".webp", webpHead.Length, out _), "valid webp should verify");
-                Check(TryConvertWebpToJpeg(webpPath, webpJpg, out var webpError), "webp→jpeg failed: " + webpError);
+                Check(TryConvertWebpToJpeg(webpPath, webpJpg, out var webpError), "webp->jpeg failed: " + webpError);
                 Check(TryVerifyLocalBytes(webpJpg, ".jpg", null, out _), "converted webp should verify as jpeg");
             }
 
