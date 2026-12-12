@@ -1,6 +1,6 @@
 # shoebox
 
-Copy photos and videos from a USB-connected iPhone on Windows using **Windows Portable Devices** (WPD/PTP) — the same channel File Explorer uses — without the Photos app.
+Copy photos and videos from a USB-connected iPhone on Windows using **Windows Portable Devices** (WPD/PTP) - the same channel File Explorer uses - without the Photos app.
 
 An iPhone does not mount as a drive letter. Shoebox uses WPD, stages each file under `%TEMP%`, verifies it, then moves it into your import folder. Only after that verification does it delete the item from the phone.
 
