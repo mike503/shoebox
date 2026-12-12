@@ -1,0 +1,34 @@
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish self-contained win-x64
+        run: dotnet publish -c Release -o publish
+
+      - name: Smoke test
+        run: |
+          .\publish\shoebox.exe --version
+          .\publish\shoebox.exe self-check
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shoebox-win-x64
+          path: publish/shoebox.exe
+          if-no-files-found: error
