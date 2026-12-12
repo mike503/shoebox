@@ -23,11 +23,13 @@ dotnet publish -c Release -o publish
 Then run the release binary (or `publish\shoebox.exe` after a local build):
 
 ```bat
-shoebox-<version>-win-x64.exe --list-devices
-shoebox-<version>-win-x64.exe --dest "C:\Users\Default User\Pictures\Shoebox"
-shoebox-<version>-win-x64.exe --dest "C:\Users\Default User\Pictures\Shoebox" --dry-run -v
-shoebox-<version>-win-x64.exe --dest "C:\Users\Default User\Pictures\Shoebox" --no-delete
+shoebox-<version>-win-x64.exe devices
+shoebox-<version>-win-x64.exe transfer --dest "C:\Users\Default User\Pictures\Shoebox"
+shoebox-<version>-win-x64.exe transfer --dest "C:\Users\Default User\Pictures\Shoebox" --dry-run -v
+shoebox-<version>-win-x64.exe transfer --dest "C:\Users\Default User\Pictures\Shoebox" --no-delete
 ```
+
+Running with no command prints usage. After `transfer` or `devices`, the program waits for Enter so the window stays open; pass `--non-interactive` for scripts/CI.
 
 Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitHub Release with that asset. Every push also uploads the same file as a workflow artifact.
 
@@ -37,29 +39,36 @@ Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitH
 - USB cable; unlock the iPhone and tap **Trust**
 - To build: [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
 
+## Commands
+
+| Command | Meaning |
+|---|---|
+| `transfer` | Import from the phone |
+| `devices` | List portable devices Windows can see |
+
 ## Options
 
 | Option | Meaning |
 |---|---|
 | `--dest`, `-o <path>` | Import folder (default: `%USERPROFILE%\Pictures\Shoebox`) |
-| `--list-devices` | List portable devices Windows can see |
 | `--device`, `-d <name>` | Substring match if multiple Apple devices are connected |
 | `--ext <list>` | Comma-separated extensions (default: `jpg,jpeg,heic,heif,png,dng,webp,mov,mp4,m4v`) |
 | `--no-delete` | Leave originals on the phone |
 | `--no-rotate` | Skip lossless JPEG rotation |
 | `--dry-run` | Show what would happen; write and delete nothing |
 | `--verbose`, `-v` | Extra logging |
+| `--non-interactive` | Do not wait for Enter after the run |
 | `--version` | Print version |
 
 ## Output layout
 
 ```
-{import folder}/yyyy-mm-dd/yyyy-mm-dd-hhiiss.ext
+{import folder}/yyyy-mm-dd/yyyy-mm-dd-hhiiss-<crc32>.ext
 ```
 
 - Day folder and filename use **date taken** (fallback: **date modified**)
 - Names are lowercase, including the extension
-- Same-second collisions: `…-hhiiss-1.ext`, `…-hhiiss-2.ext`, …
+- `<crc32>` is an 8-digit hex CRC-32 of the verified local bytes; the same content maps to the same path and is skipped on re-import
 - `.AAE` sidecars are never copied; after a verified media delete, the matching `.AAE` is removed from the phone
 - `.webp` files are converted to `.jpg` on import (transparency flattened onto white)
 
@@ -73,16 +82,17 @@ Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitH
 1. Download to `%TEMP%`
 2. Check size and content type; read the entire file
 3. Convert WebP → JPEG when needed; optionally lossless-rotate JPEGs (`jpegtran`; may trim a few edge pixels when required for MCU alignment)
-4. Move into the import folder and verify again
-5. Delete that item from the phone only after verification succeeds
+4. Name with CRC-32; skip if that path already exists
+5. Move into the import folder and verify again
+6. Delete that item from the phone only after verification succeeds
 
 On failure, the item stays on the phone and other files continue.
 
 ## Development
 
 ```bat
-dotnet run -- --list-devices
-dotnet run -- --dest "C:\Users\Default User\Pictures\Shoebox" --dry-run
+dotnet run -- devices --non-interactive
+dotnet run -- transfer --dest "C:\Users\Default User\Pictures\Shoebox" --dry-run --non-interactive
 dotnet run -- self-check
 dotnet publish -c Release -o publish
 ```

@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
+using System.IO.Hashing;
 using System.Reflection;
 using System.Text;
 using MediaDevices;
@@ -21,10 +22,16 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args.Length == 0 || args.Any(IsHelp))
+        if (args.Length == 0)
         {
             PrintHelp();
-            return args.Length == 0 ? 1 : 0;
+            return 1;
+        }
+
+        if (args.Any(IsHelp))
+        {
+            PrintHelp();
+            return 0;
         }
 
         if (args.Any(IsVersion))
@@ -39,17 +46,68 @@ static class Program
             if (args is ["self-check"])
                 return SelfCheck();
 
-            var options = ParseOptions(args);
-            if (options.ListDevices)
-                return ListDevices();
+            var command = args[0];
+            if (command.StartsWith('-'))
+                return Fail("Missing command. Use: shoebox transfer … or shoebox devices");
 
-            return Import(options);
+            var rest = args.AsSpan(1).ToArray();
+            switch (command.ToLowerInvariant())
+            {
+                case "transfer":
+                {
+                    var options = ParseOptions(rest);
+                    return RunWithPause(() => Import(options), options.NonInteractive);
+                }
+                case "devices":
+                {
+                    var options = ParseOptions(rest);
+                    return RunWithPause(ListDevices, options.NonInteractive);
+                }
+                case "help":
+                    PrintHelp();
+                    return 0;
+                case "version":
+                    PrintVersion();
+                    return 0;
+                default:
+                    return Fail($"Unknown command '{command}'.");
+            }
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Error: {ex.Message}");
             return 1;
         }
+    }
+
+    static int RunWithPause(Func<int> action, bool nonInteractive)
+    {
+        var code = 1;
+        try
+        {
+            code = action();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            code = 1;
+        }
+        finally
+        {
+            PauseIfInteractive(nonInteractive);
+        }
+
+        return code;
+    }
+
+    static void PauseIfInteractive(bool nonInteractive)
+    {
+        if (nonInteractive || Console.IsInputRedirected)
+            return;
+
+        Console.WriteLine();
+        Console.Write("Press Enter to exit...");
+        try { Console.ReadLine(); } catch { /* ignore */ }
     }
 
     static int ListDevices()
@@ -83,7 +141,7 @@ static class Program
         var device = SelectDevice(devices, options.Device);
         if (device is null)
         {
-            Console.WriteLine("No iPhone-like device matched. Run --list-devices and pass --device \"Friendly Name\".");
+            Console.WriteLine("No iPhone-like device matched. Run shoebox devices and pass --device \"Friendly Name\".");
             return 1;
         }
 
@@ -236,7 +294,7 @@ static class Program
         {
             var approxTaken = AsDate(file.DateAuthored) ?? AsDate(file.LastWriteTime) ?? DateTime.Now;
             var previewExt = IsWebp(ext) ? ".jpg" : ext;
-            var preview = names.Preview(approxTaken, previewExt);
+            var preview = names.PreviewPattern(approxTaken, previewExt);
             var convertNote = IsWebp(ext) ? " (webp→jpg)" : "";
             var aae = deleteAaeSidecar && aaeByStem.ContainsKey(StemKey(file.FullName))
                 ? " and matching .AAE"
@@ -348,7 +406,17 @@ static class Program
                 return FailItem(sourceName, workingWhy);
 
             var verifiedLength = new FileInfo(working).Length;
-            var (folder, finalName) = names.Next(taken.Value, outExt);
+            var crc32 = ComputeCrc32Hex(working);
+            var (folder, finalName, alreadyExists) = names.Resolve(taken.Value, outExt, crc32);
+            var relative = Path.Combine(folder, finalName);
+            if (alreadyExists)
+            {
+                return new ItemOutcome(
+                    ItemKind.Skipped,
+                    $"skip  {sourceName} -> {relative}{convertNote} (already exists)",
+                    false);
+            }
+
             var folderPath = Path.Combine(options.Destination, folder);
             Directory.CreateDirectory(folderPath);
             var finalPath = Path.Combine(folderPath, finalName);
@@ -368,7 +436,6 @@ static class Program
                 return FailItem(sourceName, "after move: " + finalWhy);
 
             safeToDeleteFromPhone = true;
-            var relative = Path.Combine(folder, finalName);
 
             if (!options.DeleteFromDevice)
             {
@@ -1367,9 +1434,6 @@ static class Program
                 case "-d":
                     options.Device = RequireValue(args, ref i, arg);
                     break;
-                case "--list-devices":
-                    options.ListDevices = true;
-                    break;
                 case "--dry-run":
                     options.DryRun = true;
                     break;
@@ -1382,6 +1446,9 @@ static class Program
                     break;
                 case "--no-rotate":
                     options.NoRotate = true;
+                    break;
+                case "--non-interactive":
+                    options.NonInteractive = true;
                     break;
                 case "--ext":
                     options.Extensions = RequireValue(args, ref i, arg)
@@ -1433,22 +1500,26 @@ static class Program
             shoebox — copy photos and videos from a connected iPhone
 
             Usage:
+              shoebox transfer [options]
+              shoebox devices
               shoebox --version
-              shoebox --list-devices
-              shoebox [options]
+
+            Commands:
+              transfer              Import from the phone (required to copy)
+              devices               List portable devices Windows can see (iphone-like marked)
 
             Options:
               --dest, -o <path>     Import folder (default: Pictures\Shoebox)
-              --list-devices        Show portable devices Windows can see (iphone-like marked)
               --device, -d <name>   Substring match on device friendly name
               --ext <list>          Comma extensions (default: jpg,jpeg,heic,heif,png,dng,webp,mov,mp4,m4v)
               --no-delete           Copy only; leave files on the phone (default is delete after a verified copy)
               --no-rotate           Do not rotate JPEGs (default: lossless EXIF rotate)
               --dry-run             Show what would copy; write and delete nothing
               --verbose, -v         Log skipped files
+              --non-interactive     Do not wait for Enter after the run (scripts/CI)
 
-            Layout: {import folder}/yyyy-mm-dd/yyyy-mm-dd-hhiiss.ext  (all lowercase)
-            Same-second collisions become ...-hhiiss-1.ext, ...-hhiiss-2.ext, and so on.
+            Layout: {import folder}/yyyy-mm-dd/yyyy-mm-dd-hhiiss-<crc32>.ext  (all lowercase)
+            CRC-32 is of the verified local bytes. Same content reuses the same name and is skipped.
             Date taken is used for the day folder and filename; falls back to date modified.
 
             .AAE sidecars are never transferred. After a photo/video is verified and deleted, its matching
@@ -1460,10 +1531,10 @@ static class Program
             Photos and videos are taken from the whole Internal Storage, not only the DCIM folder.
 
             Examples:
-              shoebox --list-devices
-              shoebox --dest "C:\Users\Default User\Pictures" --dry-run
-              shoebox --dest "C:\Users\Default User\Pictures\Shoebox" -v
-              shoebox --no-delete
+              shoebox devices
+              shoebox transfer --dest "C:\Users\Default User\Pictures" --dry-run
+              shoebox transfer --dest "C:\Users\Default User\Pictures\Shoebox" -v
+              shoebox transfer --no-delete --non-interactive
             """);
     }
 
@@ -1481,18 +1552,27 @@ static class Program
         {
             var stamp = new DateTime(2020, 1, 2, 14, 30, 22);
             Directory.CreateDirectory(Path.Combine(temp, "2020-01-02"));
-            File.WriteAllText(Path.Combine(temp, "2020-01-02", "2020-01-02-143022.jpg"), "x");
+            var crcA = ComputeCrc32HexFromBytes("aaa"u8.ToArray());
+            var crcB = ComputeCrc32HexFromBytes("bbb"u8.ToArray());
+            Check(crcA.Length == 8 && crcA == crcA.ToLowerInvariant(), "crc32 hex should be 8 lowercase chars");
+            Check(crcA != crcB, "different bytes should produce different crc32");
 
             var names = new NameAllocator(temp);
-            var (folder1, name1) = names.Next(stamp, ".JPG");
-            Check(folder1 == "2020-01-02" && name1 == "2020-01-02-143022-1.jpg",
-                $"same-second collision should use -1, got {folder1}/{name1}");
-            var (folder1b, name1b) = names.Next(stamp, ".jpg");
-            Check(folder1b == "2020-01-02" && name1b == "2020-01-02-143022-2.jpg",
-                $"third file at same second should use -2, got {folder1b}/{name1b}");
-            Check(names.Preview(new DateTime(2021, 5, 6, 9, 8, 7), ".PNG") ==
-                  Path.Combine("2021-05-06", "2021-05-06-090807.png"),
-                "preview path should use date folder, HHmmss, and lowercase");
+            var (folder1, name1, exists1) = names.Resolve(stamp, ".JPG", crcA);
+            Check(!exists1 && folder1 == "2020-01-02" && name1 == $"2020-01-02-143022-{crcA}.jpg",
+                $"first name should include crc32, got {folder1}/{name1} exists={exists1}");
+            File.WriteAllText(Path.Combine(temp, folder1, name1), "aaa");
+
+            var names2 = new NameAllocator(temp);
+            var (_, nameAgain, existsAgain) = names2.Resolve(stamp, ".jpg", crcA);
+            Check(existsAgain && nameAgain == name1,
+                $"same content should report already exists, got {nameAgain} exists={existsAgain}");
+            var (folderB, nameB, existsB) = names2.Resolve(stamp, ".jpg", crcB);
+            Check(!existsB && folderB == "2020-01-02" && nameB == $"2020-01-02-143022-{crcB}.jpg",
+                $"different content same second should use its own crc32, got {folderB}/{nameB}");
+            Check(names2.PreviewPattern(new DateTime(2021, 5, 6, 9, 8, 7), ".PNG") ==
+                  Path.Combine("2021-05-06", "2021-05-06-090807-<crc32>.png"),
+                "preview pattern should use date folder, HHmmss, crc32 placeholder, and lowercase");
             Check(name1 == name1.ToLowerInvariant() && name1.EndsWith(".jpg", StringComparison.Ordinal),
                 "generated names must be lowercase including extension");
 
@@ -1617,12 +1697,29 @@ static class Program
     {
         public string Destination { get; set; } = "";
         public string? Device { get; set; }
-        public bool ListDevices { get; set; }
         public bool DryRun { get; set; }
         public bool Verbose { get; set; }
         public bool DeleteFromDevice { get; set; } = true;
         public bool NoRotate { get; set; }
+        public bool NonInteractive { get; set; }
         public HashSet<string> Extensions { get; set; } = new(DefaultExtensions, StringComparer.OrdinalIgnoreCase);
+    }
+
+    static string ComputeCrc32Hex(string path)
+    {
+        var crc = new Crc32();
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var buffer = new byte[1024 * 1024];
+        int n;
+        while ((n = stream.Read(buffer, 0, buffer.Length)) > 0)
+            crc.Append(buffer.AsSpan(0, n));
+        return Convert.ToHexString(crc.GetCurrentHash()).ToLowerInvariant();
+    }
+
+    static string ComputeCrc32HexFromBytes(ReadOnlySpan<byte> data)
+    {
+        var hash = Crc32.Hash(data);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
     sealed class NameAllocator
@@ -1632,32 +1729,27 @@ static class Program
 
         public NameAllocator(string destination) => _destination = destination;
 
-        public string Preview(DateTime taken, string ext)
-        {
-            var (folder, name) = Allocate(taken, ext);
-            return Path.Combine(folder, name);
-        }
-
-        public (string Folder, string FileName) Next(DateTime taken, string ext) =>
-            Allocate(taken, ext);
-
-        (string Folder, string FileName) Allocate(DateTime taken, string ext)
+        public string PreviewPattern(DateTime taken, string ext)
         {
             var folder = taken.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture).ToLowerInvariant();
             var stamp = taken.ToString("yyyy-MM-dd-HHmmss", CultureInfo.InvariantCulture).ToLowerInvariant();
             ext = ext.ToLowerInvariant();
+            return Path.Combine(folder, $"{stamp}-<crc32>{ext}");
+        }
+
+        public (string Folder, string FileName, bool AlreadyExists) Resolve(DateTime taken, string ext, string crc32Hex)
+        {
+            var folder = taken.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture).ToLowerInvariant();
+            var stamp = taken.ToString("yyyy-MM-dd-HHmmss", CultureInfo.InvariantCulture).ToLowerInvariant();
+            ext = ext.ToLowerInvariant();
+            crc32Hex = crc32Hex.ToLowerInvariant();
+            var name = $"{stamp}-{crc32Hex}{ext}";
+            var relative = Path.Combine(folder, name);
             var folderPath = Path.Combine(_destination, folder);
-
-            for (var n = 0; ; n++)
-            {
-                var name = (n == 0 ? stamp + ext : $"{stamp}-{n}{ext}").ToLowerInvariant();
-                var relative = Path.Combine(folder, name);
-                if (_claimed.Contains(relative) || File.Exists(Path.Combine(folderPath, name)))
-                    continue;
-
+            var exists = _claimed.Contains(relative) || File.Exists(Path.Combine(folderPath, name));
+            if (!exists)
                 _claimed.Add(relative);
-                return (folder, name);
-            }
+            return (folder, name, exists);
         }
     }
 }
