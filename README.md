@@ -4,6 +4,12 @@ Copy photos and videos from a USB-connected iPhone on Windows using **Windows Po
 
 An iPhone does not mount as a drive letter. Shoebox uses WPD, stages each file under `%TEMP%`, verifies it, then moves it into your import folder. Only after that verification does it delete the item from the phone.
 
+## Why?
+
+Windows’ built-in **Scanner and Camera Wizard** was a relatively clean, mostly reliable importer, but it is being deprecated. Transfers sometimes corrupted or broke mid-run, and the device often would not appear until the cable was unplugged and plugged back in. Shoebox talks to the same WPD channel File Explorer uses and has been reliable without that dance.
+
+It also cleans up after itself: matching `.AAE` sidecars are never copied, and after a verified media delete the sidecar is removed from the phone so useless edit metadata is not left behind. WebP files are imported and converted to JPEG so the archive stays in a widely usable still format.
+
 ## Download / run
 
 Grab the latest release asset from [Releases](https://github.com/mike503/shoebox/releases) — named `shoebox-<version>-win-x64.exe` (self-contained; no separate .NET install).
@@ -38,7 +44,7 @@ Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitH
 | `--dest`, `-o <path>` | Import folder (default: `%USERPROFILE%\Pictures\Shoebox`) |
 | `--list-devices` | List portable devices Windows can see |
 | `--device`, `-d <name>` | Substring match if multiple Apple devices are connected |
-| `--ext <list>` | Comma-separated extensions (default: `jpg,jpeg,heic,heif,png,dng,mov,mp4,m4v`) |
+| `--ext <list>` | Comma-separated extensions (default: `jpg,jpeg,heic,heif,png,dng,webp,mov,mp4,m4v`) |
 | `--no-delete` | Leave originals on the phone |
 | `--no-rotate` | Skip lossless JPEG rotation |
 | `--dry-run` | Show what would happen; write and delete nothing |
@@ -55,6 +61,7 @@ Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitH
 - Names are lowercase, including the extension
 - Same-second collisions: `…-hhiiss-1.ext`, `…-hhiiss-2.ext`, …
 - `.AAE` sidecars are never copied; after a verified media delete, the matching `.AAE` is removed from the phone
+- `.webp` files are converted to `.jpg` on import (transparency flattened onto white)
 
 ## Progress
 
@@ -65,7 +72,7 @@ Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitH
 
 1. Download to `%TEMP%`
 2. Check size and content type; read the entire file
-3. Optionally lossless-rotate JPEGs (`jpegtran`; may trim a few edge pixels when required for MCU alignment)
+3. Convert WebP → JPEG when needed; optionally lossless-rotate JPEGs (`jpegtran`; may trim a few edge pixels when required for MCU alignment)
 4. Move into the import folder and verify again
 5. Delete that item from the phone only after verification succeeds
 

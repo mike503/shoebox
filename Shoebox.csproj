@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>shoebox</AssemblyName>
     <RootNamespace>Shoebox</RootNamespace>
-    <Version>1.3.1</Version>
+    <Version>1.4.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
@@ -20,6 +20,13 @@
   <ItemGroup>
     <PackageReference Include="MediaDevices" Version="2.0.0" />
     <PackageReference Include="MetadataExtractor" Version="2.8.1" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="3.119.1" />
+    <!-- Win-only publish; drop the transitive macOS native package. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="3.119.1">
+      <ExcludeAssets>all</ExcludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>

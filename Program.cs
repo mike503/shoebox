@@ -4,12 +4,13 @@ using System.Reflection;
 using System.Text;
 using MediaDevices;
 using MetadataExtractor.Formats.Exif;
+using SkiaSharp;
 
 static class Program
 {
     static readonly HashSet<string> DefaultExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".jpg", ".jpeg", ".heic", ".heif", ".png", ".dng",
+        ".jpg", ".jpeg", ".heic", ".heif", ".png", ".dng", ".webp",
         ".mov", ".mp4", ".m4v",
     };
 
@@ -234,14 +235,16 @@ static class Program
         if (options.DryRun)
         {
             var approxTaken = AsDate(file.DateAuthored) ?? AsDate(file.LastWriteTime) ?? DateTime.Now;
-            var preview = names.Preview(approxTaken, ext);
+            var previewExt = IsWebp(ext) ? ".jpg" : ext;
+            var preview = names.Preview(approxTaken, previewExt);
+            var convertNote = IsWebp(ext) ? " (webp→jpg)" : "";
             var aae = deleteAaeSidecar && aaeByStem.ContainsKey(StemKey(file.FullName))
                 ? " and matching .AAE"
                 : "";
             var deleteNote = options.DeleteFromDevice ? $" then delete from phone{aae}" : " (leave on phone)";
             return new ItemOutcome(
                 ItemKind.Copied,
-                $"would copy  {file.FullName} ({deviceSize} bytes) -> {preview}{deleteNote}",
+                $"would copy  {file.FullName} ({deviceSize} bytes) -> {preview}{convertNote}{deleteNote}",
                 false);
         }
 
@@ -281,26 +284,50 @@ static class Program
                     dateNote = " (no taken/modified date; used file time)";
             }
 
-            if (IsJpeg(ext) && !options.NoRotate)
+            var outExt = ext;
+            var convertNote = "";
+            if (IsWebp(ext))
             {
-                var orientation = ReadOrientation(partial);
+                var converted = partial + ".conv.jpg";
+                if (!TryConvertWebpToJpeg(partial, converted, out var convertError))
+                {
+                    try { File.Delete(converted); } catch { /* ignore */ }
+                    return FailItem(sourceName, "webp→jpeg: " + convertError);
+                }
+
+                TryFlushToDisk(converted);
+                if (!TryVerifyLocalBytes(converted, ".jpg", expectedLength: null, out var afterConvertWhy))
+                {
+                    try { File.Delete(converted); } catch { /* ignore */ }
+                    return FailItem(sourceName, "after webp→jpeg: " + afterConvertWhy);
+                }
+
+                File.Delete(partial);
+                working = converted;
+                outExt = ".jpg";
+                convertNote = " (webp→jpg)";
+            }
+
+            if (IsJpeg(outExt) && !options.NoRotate)
+            {
+                var orientation = ReadOrientation(working);
                 if (orientation is >= 2 and <= 8)
                 {
-                    var rotated = partial + ".rot.jpg";
-                    if (TryLosslessRotate(partial, rotated, orientation, out var rotateError, out var usedTrim))
+                    var rotated = working + ".rot.jpg";
+                    if (TryLosslessRotate(working, rotated, orientation, out var rotateError, out var usedTrim))
                     {
                         if (usedTrim)
                             Console.WriteLine($"  rotated {sourceName} with a few edge pixels trimmed (needed for lossless JPEG rotate)");
 
                         TryFlushToDisk(rotated);
                         // Keep the original bytes until the rotated file itself verifies.
-                        if (!TryVerifyLocalBytes(rotated, ext, expectedLength: null, out var afterWhy))
+                        if (!TryVerifyLocalBytes(rotated, outExt, expectedLength: null, out var afterWhy))
                         {
                             try { File.Delete(rotated); } catch { /* ignore */ }
                             return FailItem(sourceName, "after rotate: " + afterWhy);
                         }
 
-                        File.Delete(partial);
+                        File.Delete(working);
                         working = rotated;
                     }
                     else
@@ -313,15 +340,15 @@ static class Program
             }
             else if (!options.NoRotate && IsStillImage(ext) && !warnedNonJpegRotate)
             {
-                Console.WriteLine("  HEIC/PNG/DNG are copied unchanged (not re-encoded). Players that read orientation still display them upright.");
+                Console.WriteLine("  HEIC/PNG/DNG are copied unchanged (not re-encoded). WebP is converted to JPEG. Players that read orientation still display HEIC/PNG/DNG upright.");
                 warnedNonJpegRotate = true;
             }
 
-            if (!TryVerifyLocalBytes(working, ext, expectedLength: null, out var workingWhy))
+            if (!TryVerifyLocalBytes(working, outExt, expectedLength: null, out var workingWhy))
                 return FailItem(sourceName, workingWhy);
 
             var verifiedLength = new FileInfo(working).Length;
-            var (folder, finalName) = names.Next(taken.Value, ext);
+            var (folder, finalName) = names.Next(taken.Value, outExt);
             var folderPath = Path.Combine(options.Destination, folder);
             Directory.CreateDirectory(folderPath);
             var finalPath = Path.Combine(folderPath, finalName);
@@ -337,7 +364,7 @@ static class Program
             }
 
             // Final path may be watched by cloud sync; use shared reads + retries, no exclusive lock.
-            if (!TryVerifyLocalBytes(finalPath, ext, expectedLength: verifiedLength, out var finalWhy))
+            if (!TryVerifyLocalBytes(finalPath, outExt, expectedLength: verifiedLength, out var finalWhy))
                 return FailItem(sourceName, "after move: " + finalWhy);
 
             safeToDeleteFromPhone = true;
@@ -347,7 +374,7 @@ static class Program
             {
                 return new ItemOutcome(
                     ItemKind.Copied,
-                    $"copy  {sourceName} -> {relative}{dateNote} (left on phone)",
+                    $"copy  {sourceName} -> {relative}{convertNote}{dateNote} (left on phone)",
                     false);
             }
 
@@ -359,7 +386,7 @@ static class Program
                 var aaeNote = DeleteFromPhone(device, file, aaeByStem, deleteAaeSidecar);
                 return new ItemOutcome(
                     ItemKind.Copied,
-                    $"copy  {sourceName} -> {relative}{dateNote}; deleted from phone{aaeNote}",
+                    $"copy  {sourceName} -> {relative}{convertNote}{dateNote}; deleted from phone{aaeNote}",
                     true);
             }
             catch (Exception ex)
@@ -824,6 +851,9 @@ static class Program
         ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
         ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase);
 
+    static bool IsWebp(string ext) =>
+        ext.Equals(".webp", StringComparison.OrdinalIgnoreCase);
+
     static bool IsStillImage(string ext) =>
         ext.Equals(".heic", StringComparison.OrdinalIgnoreCase) ||
         ext.Equals(".heif", StringComparison.OrdinalIgnoreCase) ||
@@ -869,6 +899,10 @@ static class Program
             return "jpeg";
         if (head.Length >= 8 && head[0] == 0x89 && head[1] == 0x50 && head[2] == 0x4E && head[3] == 0x47)
             return "png";
+        if (head.Length >= 12 &&
+            head[0] == (byte)'R' && head[1] == (byte)'I' && head[2] == (byte)'F' && head[3] == (byte)'F' &&
+            head[8] == (byte)'W' && head[9] == (byte)'E' && head[10] == (byte)'B' && head[11] == (byte)'P')
+            return "webp";
         if (head.Length >= 4 &&
             ((head[0] == (byte)'I' && head[1] == (byte)'I') || (head[0] == (byte)'M' && head[1] == (byte)'M')))
             return "tiff";
@@ -893,6 +927,7 @@ static class Program
     {
         ".jpg" or ".jpeg" => "jpeg",
         ".png" => "png",
+        ".webp" => "webp",
         ".heic" or ".heif" => "heif",
         ".dng" or ".tif" or ".tiff" => "tiff",
         ".mov" => "video",
@@ -900,6 +935,46 @@ static class Program
         ".aae" => "xml",
         _ => "any",
     };
+
+    static bool TryConvertWebpToJpeg(string inputPath, string outputPath, out string error)
+    {
+        error = "";
+        try
+        {
+            using var bitmap = SKBitmap.Decode(inputPath);
+            if (bitmap is null)
+            {
+                error = "could not decode webp";
+                return false;
+            }
+
+            // Composite onto white so transparency does not become black in JPEG.
+            var info = new SKImageInfo(bitmap.Width, bitmap.Height, SKColorType.Rgba8888, SKAlphaType.Opaque);
+            using var flat = new SKBitmap(info);
+            using (var canvas = new SKCanvas(flat))
+            {
+                canvas.Clear(SKColors.White);
+                canvas.DrawBitmap(bitmap, 0, 0);
+            }
+
+            using var image = SKImage.FromBitmap(flat);
+            using var data = image.Encode(SKEncodedImageFormat.Jpeg, 92);
+            if (data is null || data.Size == 0)
+            {
+                error = "jpeg encode failed";
+                return false;
+            }
+
+            using var output = File.Create(outputPath);
+            data.SaveTo(output);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
 
     static bool FamiliesCompatible(string expected, string actual)
     {
@@ -1366,7 +1441,7 @@ static class Program
               --dest, -o <path>     Import folder (default: Pictures\Shoebox)
               --list-devices        Show portable devices Windows can see (iphone-like marked)
               --device, -d <name>   Substring match on device friendly name
-              --ext <list>          Comma extensions (default: jpg,jpeg,heic,heif,png,dng,mov,mp4,m4v)
+              --ext <list>          Comma extensions (default: jpg,jpeg,heic,heif,png,dng,webp,mov,mp4,m4v)
               --no-delete           Copy only; leave files on the phone (default is delete after a verified copy)
               --no-rotate           Do not rotate JPEGs (default: lossless EXIF rotate)
               --dry-run             Show what would copy; write and delete nothing
@@ -1377,7 +1452,7 @@ static class Program
             Date taken is used for the day folder and filename; falls back to date modified.
 
             .AAE sidecars are never transferred. After a photo/video is verified and deleted, its matching
-            .AAE is removed from the phone too.
+            .AAE is removed from the phone too. WebP files are converted to JPEG on import.
 
             Integrity: each file is staged under %TEMP%, size/type checked, fully read, then moved into the
             import folder and verified again. Only then is that item deleted from the phone. Any failure
@@ -1438,6 +1513,29 @@ static class Program
             var empty = Path.Combine(temp, "empty.jpg");
             File.WriteAllBytes(empty, Array.Empty<byte>());
             Check(!TryVerifyLocalBytes(empty, ".jpg", 0, out _), "empty file should fail verification");
+
+            var webpPath = Path.Combine(temp, "sample.webp");
+            var webpJpg = Path.Combine(temp, "sample-from-webp.jpg");
+            using (var bmp = new SKBitmap(new SKImageInfo(8, 8, SKColorType.Rgba8888, SKAlphaType.Opaque)))
+            {
+                bmp.Erase(SKColors.CornflowerBlue);
+                using var image = SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SKEncodedImageFormat.Webp, 90);
+                Check(data is not null && data.Size > 0, "could not encode sample webp");
+                if (data is not null && data.Size > 0)
+                {
+                    using var output = File.Create(webpPath);
+                    data.SaveTo(output);
+                }
+            }
+            if (File.Exists(webpPath))
+            {
+                var webpHead = File.ReadAllBytes(webpPath);
+                Check(DetectFamily(webpHead) == "webp", "sample webp should detect as webp");
+                Check(TryVerifyLocalBytes(webpPath, ".webp", webpHead.Length, out _), "valid webp should verify");
+                Check(TryConvertWebpToJpeg(webpPath, webpJpg, out var webpError), "webp→jpeg failed: " + webpError);
+                Check(TryVerifyLocalBytes(webpJpg, ".jpg", null, out _), "converted webp should verify as jpeg");
+            }
 
             var src = Path.Combine(temp, "in.jpg");
             var dst = Path.Combine(temp, "out.jpg");
