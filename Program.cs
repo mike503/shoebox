@@ -210,12 +210,17 @@ static class Program
             var warnedNonJpegRotate = false;
             var total = media.Count;
             var index = 0;
+            var totalBytes = media.Sum(f => ToInt64(f.Length));
+            var doneBytes = 0L;
 
             foreach (var file in media)
             {
                 index++;
                 var label = file.Name ?? file.FullName;
-                Progress.WriteInPlace($"[{index}/{total}] {label}");
+                var overall = totalBytes > 0 ? (int)(100.0 * doneBytes / totalBytes) : 0;
+                doneBytes += ToInt64(file.Length);
+                if (!options.DryRun)
+                    Progress.StartItem($"[{index}/{total} {overall}%] {label}");
                 try
                 {
                     var outcome = ImportOne(device, file, options, names, aaeByStem, ref warnedNonJpegRotate);
@@ -321,9 +326,15 @@ static class Program
         var safeToDeleteFromPhone = false;
         try
         {
-            device.DownloadFile(file.FullName, partial);
+            // The phone can take a while to send the first byte; the line keeps ticking meanwhile.
+            Progress.SetPhase("copying", deviceSize);
+            using (var output = File.Create(partial))
+            using (var counter = new CountingStream(output, Progress.Report))
+                device.DownloadFile(file.FullName, counter);
+            Progress.SetPhase("saving", 0);
             TryFlushToDisk(partial);
-            if (!TryVerifyLocalBytes(partial, ext, expectedLength: deviceSize, out var downloadWhy))
+            Progress.SetPhase("checking", deviceSize);
+            if (!TryVerifyLocalBytes(partial, ext, expectedLength: deviceSize, out var downloadWhy, Progress.Report))
                 return FailItem(sourceName, downloadWhy);
 
             var taken = ReadTakenDate(partial)
@@ -347,6 +358,7 @@ static class Program
             if (IsWebp(ext))
             {
                 var converted = partial + ".conv.jpg";
+                Progress.SetPhase("converting", 0);
                 if (!TryConvertWebpToJpeg(partial, converted, out var convertError))
                 {
                     try { File.Delete(converted); } catch { /* ignore */ }
@@ -372,10 +384,11 @@ static class Program
                 if (orientation is >= 2 and <= 8)
                 {
                     var rotated = working + ".rot.jpg";
+                    Progress.SetPhase("rotating", 0);
                     if (TryLosslessRotate(working, rotated, orientation, out var rotateError, out var usedTrim))
                     {
                         if (usedTrim)
-                            Console.WriteLine($"  rotated {sourceName} with a few edge pixels trimmed (needed for lossless JPEG rotate)");
+                            Progress.Log($"  rotated {sourceName} with a few edge pixels trimmed (needed for lossless JPEG rotate)");
 
                         TryFlushToDisk(rotated);
                         // Keep the original bytes until the rotated file itself verifies.
@@ -392,21 +405,24 @@ static class Program
                     {
                         if (File.Exists(rotated))
                             File.Delete(rotated);
-                        Console.WriteLine($"  rotate skipped for {sourceName}: {rotateError}. Kept original bytes.");
+                        Progress.Log($"  rotate skipped for {sourceName}: {rotateError}. Kept original bytes.");
                     }
                 }
             }
             else if (!options.NoRotate && IsStillImage(ext) && !warnedNonJpegRotate)
             {
-                Console.WriteLine("  HEIC/PNG/DNG are copied unchanged (not re-encoded). WebP is converted to JPEG. Players that read orientation still display HEIC/PNG/DNG upright.");
+                Progress.Log("  HEIC/PNG/DNG are copied unchanged (not re-encoded). WebP is converted to JPEG. Players that read orientation still display HEIC/PNG/DNG upright.");
                 warnedNonJpegRotate = true;
             }
 
-            if (!TryVerifyLocalBytes(working, outExt, expectedLength: null, out var workingWhy))
+            var workingLength = new FileInfo(working).Length;
+            Progress.SetPhase("checking", workingLength);
+            if (!TryVerifyLocalBytes(working, outExt, expectedLength: null, out var workingWhy, Progress.Report))
                 return FailItem(sourceName, workingWhy);
 
             var verifiedLength = new FileInfo(working).Length;
-            var crc32 = ComputeCrc32Hex(working);
+            Progress.SetPhase("hashing", verifiedLength);
+            var crc32 = ComputeCrc32Hex(working, Progress.Report);
             var (folder, finalName, alreadyExists) = names.Resolve(taken.Value, outExt, crc32);
             var relative = Path.Combine(folder, finalName);
             if (alreadyExists)
@@ -421,6 +437,8 @@ static class Program
             Directory.CreateDirectory(folderPath);
             var finalPath = Path.Combine(folderPath, finalName);
 
+            // A move to another drive is a full copy.
+            Progress.SetPhase("moving", 0);
             try
             {
                 MoveIntoPlace(working, finalPath);
@@ -432,7 +450,8 @@ static class Program
             }
 
             // Final path may be watched by cloud sync; use shared reads + retries, no exclusive lock.
-            if (!TryVerifyLocalBytes(finalPath, outExt, expectedLength: verifiedLength, out var finalWhy))
+            Progress.SetPhase("verifying", verifiedLength);
+            if (!TryVerifyLocalBytes(finalPath, outExt, expectedLength: verifiedLength, out var finalWhy, Progress.Report))
                 return FailItem(sourceName, "after move: " + finalWhy);
 
             safeToDeleteFromPhone = true;
@@ -450,6 +469,7 @@ static class Program
                 if (!safeToDeleteFromPhone)
                     return FailItem(sourceName, "internal error: delete attempted before local verification");
 
+                Progress.SetPhase("deleting from phone", 0);
                 var aaeNote = DeleteFromPhone(device, file, aaeByStem, deleteAaeSidecar);
                 return new ItemOutcome(
                     ItemKind.Copied,
@@ -474,7 +494,7 @@ static class Program
         }
     }
 
-    static bool TryVerifyLocalBytes(string path, string ext, long? expectedLength, out string reason)
+    static bool TryVerifyLocalBytes(string path, string ext, long? expectedLength, out string reason, Action<long>? onRead = null)
     {
         reason = "";
         Exception? last = null;
@@ -508,7 +528,7 @@ static class Program
                     return false;
                 }
 
-                if (!TryReadEntireFile(path, out var bytesRead, out var readWhy))
+                if (!TryReadEntireFile(path, out var bytesRead, out var readWhy, onRead))
                 {
                     if (IsSharingViolationMessage(readWhy))
                     {
@@ -545,7 +565,7 @@ static class Program
         return false;
     }
 
-    static bool TryReadEntireFile(string path, out long bytesRead, out string reason)
+    static bool TryReadEntireFile(string path, out long bytesRead, out string reason, Action<long>? onRead = null)
     {
         bytesRead = 0;
         reason = "";
@@ -556,7 +576,10 @@ static class Program
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             int n;
             while ((n = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
                 bytesRead += n;
+                onRead?.Invoke(bytesRead);
+            }
             return true;
         }
         catch (Exception ex)
@@ -830,48 +853,6 @@ static class Program
             if (string.IsNullOrWhiteSpace(child.FullName))
                 continue;
             CollectMedia(device, child.FullName, depth + 1, options, media, aaeByStem, ref skippedAae, onMediaFound);
-        }
-    }
-
-    static class Progress
-    {
-        static int _width;
-
-        public static void WriteInPlace(string text)
-        {
-            if (Console.IsOutputRedirected)
-                return;
-
-            if (text.Length < _width)
-                text = text.PadRight(_width);
-            Console.Write('\r' + text);
-            _width = Math.Max(_width, text.Length);
-        }
-
-        public static void ClearLine()
-        {
-            if (Console.IsOutputRedirected || _width == 0)
-            {
-                _width = 0;
-                return;
-            }
-
-            Console.Write('\r' + new string(' ', _width) + '\r');
-            _width = 0;
-        }
-
-        public static void EndLine(string text)
-        {
-            if (Console.IsOutputRedirected)
-            {
-                Console.WriteLine(text);
-                _width = 0;
-                return;
-            }
-
-            WriteInPlace(text);
-            Console.WriteLine();
-            _width = 0;
         }
     }
 
@@ -1576,6 +1557,20 @@ static class Program
             Check(name1 == name1.ToLowerInvariant() && name1.EndsWith(".jpg", StringComparison.Ordinal),
                 "generated names must be lowercase including extension");
 
+            var line = Progress.Format("[1/2 0%] IMG.MOV", "copying", 512 << 20, 1 << 30,
+                TimeSpan.FromSeconds(16), TimeSpan.Zero, 200);
+            Check(line.Contains("50% 512.0 MB/1.00 GB  32.0 MB/s  ETA 0:16"), "progress line: " + line);
+            var stalled = Progress.Format("IMG.MOV", "copying", 0, 1 << 20,
+                TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(9), 200);
+            Check(stalled.EndsWith("no data for 0:09", StringComparison.Ordinal), "stalled line: " + stalled);
+            using (var sink = new MemoryStream())
+            {
+                var seen = 0L;
+                using (var counter = new CountingStream(sink, n => seen = n))
+                    new MemoryStream(new byte[200_000]).CopyTo(counter);
+                Check(seen == 200_000 && sink.Length == 200_000, "counting stream should pass through and count");
+            }
+
             var jpegTran = JpegTranPath();
             Check(jpegTran is not null && File.Exists(jpegTran), "jpegtran.exe should resolve (sidecar or embedded)");
 
@@ -1705,14 +1700,19 @@ static class Program
         public HashSet<string> Extensions { get; set; } = new(DefaultExtensions, StringComparer.OrdinalIgnoreCase);
     }
 
-    static string ComputeCrc32Hex(string path)
+    static string ComputeCrc32Hex(string path, Action<long>? onRead = null)
     {
         var crc = new Crc32();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         var buffer = new byte[1024 * 1024];
+        var total = 0L;
         int n;
         while ((n = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
             crc.Append(buffer.AsSpan(0, n));
+            total += n;
+            onRead?.Invoke(total);
+        }
         return Convert.ToHexString(crc.GetCurrentHash()).ToLowerInvariant();
     }
 

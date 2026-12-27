@@ -75,7 +75,10 @@ Pushing a tag `v*` that matches `<Version>` in `Shoebox.csproj` publishes a GitH
 ## Progress
 
 - Scanning: `Found 12 files...` updates in place
-- Importing: `[11/215] …` then a result line per file
+- Importing: a live line per file with overall percent, current step, bar, size, speed and ETA, then a result line
+  `[11/215 34%] IMG_0412.MOV  copying [########------------]  42% 512.0 MB/1.19 GB  38.1 MB/s  ETA 0:18`
+- If no bytes arrive for 3 seconds the line says `no data for m:ss` and keeps counting
+- When output is redirected, only the result lines are printed
 
 ## Integrity
 
